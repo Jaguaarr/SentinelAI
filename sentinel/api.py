@@ -1,0 +1,298 @@
+"""Local FastAPI application and server-sent mission activity."""
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime
+import json
+import logging
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import engine
+from .domain import AGENTS, EXCLUDED, LAB, AgentConfig, EvidenceInput, HumanDecision, MissionInput, Operation, plan, scope
+from .review import benchmark
+from .models import ModelUnavailable, draft_note
+from .report_pdf import render_pdf
+from .skills import SKILLS
+from .store import Store
+
+
+WEB = Path(__file__).resolve().parent / "web"
+TRANSITIONS = {
+    "start": {"draft": "running"}, "pause": {"running": "paused"},
+    "resume": {"paused": "running"},
+    "stop": dict.fromkeys(("draft", "running", "paused"), "stopped"),
+}
+
+
+def create_app(path=None, *, run_worker=True):
+    store = Store(Path(path or os.environ.get("SENTINEL_DB", "data/sentinel.db")))
+
+    def step():
+        with store.transaction() as db:
+            rows = db.execute("SELECT state FROM missions WHERE json_extract(state,'$.status')='running'").fetchall()
+            for (raw,) in rows:
+                state = json.loads(raw)
+                db.execute("SAVEPOINT mission_step")
+                try:
+                    engine.tick(db, state)
+                except Exception:
+                    logging.getLogger(__name__).error("Mission step failed for %s", state["id"])
+                    db.execute("ROLLBACK TO mission_step")
+                    state = json.loads(raw)
+                    state["status"] = "failed"
+                    engine.event(db, state, "mission_failed", "Review stopped after an internal error")
+                db.execute("RELEASE mission_step")
+                store.save(db, state)
+
+    async def worker():
+        while True:
+            try:
+                await asyncio.to_thread(step)
+            except Exception:
+                logging.getLogger(__name__).error("Mission worker will retry")
+            await asyncio.sleep(.8)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        task = asyncio.create_task(worker()) if run_worker else None
+        yield
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="SentinelAI", lifespan=lifespan)
+    app.state.step = step
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request, exc):
+        return JSONResponse(status_code=422, content={"detail": [
+            {key: issue[key] for key in ("loc", "msg", "type")} for issue in exc.errors()
+        ]})
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        if request.method in {"POST", "PUT"}:
+            origin = request.headers.get("origin")
+            if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}":
+                return Response(status_code=403)
+            if request.url.path.startswith("/api/") and request.method in {"POST", "PUT"}:
+                length = request.headers.get("content-length")
+                if length is None or not length.isdecimal():
+                    return Response(status_code=411)
+                if int(length) > 16384:
+                    return Response(status_code=413)
+                if int(length) and request.headers.get("content-type", "").split(";")[0] != "application/json":
+                    return Response(status_code=415)
+        response = await call_next(request)
+        response.headers.update({
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        })
+        return response
+
+    def mission(db, key):
+        state = store.load(db, key)
+        if not state:
+            raise HTTPException(404, "Mission not found")
+        return state
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(WEB / "index.html")
+
+    @app.get("/api/policy")
+    def policy():
+        return dict(network=str(LAB), excluded=sorted(EXCLUDED), external_actions=False,
+                    operation="review_prerecorded_impact")
+
+    @app.get("/api/evaluation")
+    def evaluation():
+        return benchmark()
+
+    @app.get("/api/missions")
+    def list_missions():
+        with store.transaction() as db:
+            return [{k: state[k] for k in ("id", "title", "demo", "status")}
+                    for (raw,) in db.execute("SELECT state FROM missions ORDER BY rowid DESC")
+                    for state in [json.loads(raw)]]
+
+    @app.post("/api/missions", status_code=201)
+    def create(data: MissionInput):
+        with store.transaction() as db:
+            state = engine.create(data)
+            store.save(db, state)
+            engine.event(db, state, "mission_created", "Draft and dependency plan created")
+            return state
+
+    @app.get("/api/missions/{key}")
+    def read(key: str):
+        with store.transaction() as db:
+            return mission(db, key)
+
+    @app.post("/api/missions/{key}/evidence", status_code=201)
+    def ingest(key: str, data: EvidenceInput):
+        with store.transaction() as db:
+            state = mission(db, key)
+            if state["status"] != "draft" or len(state["evidence"]) >= 40:
+                raise HTTPException(409, "Evidence is editable in draft only, up to 40 records")
+            denial = scope(data.asset)
+            if not denial and state.get("target") and str(data.asset) != state["target"]:
+                denial = "Evidence asset differs from the mission target"
+            if denial:
+                engine.event(db, state, "policy_blocked", denial, policy=denial)
+            else:
+                entry = engine.evidence_record(data, "imported")
+                if any(e["digest"] == entry["digest"] for e in state["evidence"]):
+                    raise HTTPException(409, "Identical evidence is already in this mission")
+                state["evidence"].append(entry)
+                state["tasks"] = plan(state["evidence"])
+                engine.event(db, state, "evidence_imported", "Evidence recorded as unverified", evidence=[entry["id"]])
+                store.save(db, state)
+                return entry
+        raise HTTPException(403, denial)
+
+    @app.post("/api/missions/{key}/control/{action}")
+    def control(key: str, action: str):
+        with store.transaction() as db:
+            state = mission(db, key)
+            status = TRANSITIONS.get(action, {}).get(state["status"])
+            if not status:
+                raise HTTPException(409, "Invalid mission transition")
+            if status == "stopped":
+                for approval in state["approvals"]:
+                    if approval["status"] == "pending":
+                        engine.resolve(db, state, approval, "expired", "Mission stopped")
+                for task in state["tasks"]:
+                    if task["status"] == "pending":
+                        task["status"] = "blocked"
+            state["status"] = status
+            engine.event(db, state, f"mission_{status}", f"Mission status changed to {status}")
+            store.save(db, state)
+            return state
+
+    @app.post("/api/missions/{key}/policy-check")
+    def policy_check(key: str, data: Operation):
+        with store.transaction() as db:
+            state = mission(db, key)
+            if not state["demo"] or not scope(data.asset):
+                raise HTTPException(400, "This demonstration endpoint accepts denied synthetic scope checks only")
+            if len(state["approvals"]) >= 100:
+                raise HTTPException(409, "Mission approval limit reached")
+            result = engine.propose(db, state, data, "orchestrator")
+            store.save(db, state)
+            return result
+
+    @app.post("/api/missions/{key}/approvals/{approval_id}")
+    def decide(key: str, approval_id: str, data: HumanDecision):
+        with store.transaction() as db:
+            state = mission(db, key)
+            approval = next((a for a in state["approvals"] if a["id"] == approval_id), None)
+            if not approval:
+                raise HTTPException(404, "Approval not found")
+            if approval["status"] != "pending" or state["status"] != "running":
+                raise HTTPException(409, "Approval is unavailable")
+            if engine.now() >= datetime.fromisoformat(approval["expires_at"]):
+                raise HTTPException(409, "Approval has expired")
+            envelope = approval["envelope"]
+            if (engine.binding(envelope) != approval["binding"] or envelope["mission"] != key
+                    or scope(Operation(**envelope["operation"]).asset)):
+                raise HTTPException(409, "Proposal binding or scope is invalid")
+            engine.resolve(db, state, approval, data.decision, data.reason)
+            store.save(db, state)
+            return approval
+
+    @app.get("/api/agents")
+    def agents():
+        with store.transaction() as db:
+            return {key: engine.config(db, key).model_dump(mode="json") for key in AGENTS}
+
+    @app.get("/api/skills")
+    def skills():
+        return {key: name for key, (name, _) in SKILLS.items()}
+
+    @app.post("/api/missions/{key}/decisions/{decision_id}/draft-note")
+    def draft_decision_note(key: str, decision_id: str):
+        from collections import Counter
+
+        with store.transaction() as db:
+            state = mission(db, key)
+            card = next((entry for entry in state["decisions"] if entry["id"] == decision_id), None)
+            if not card:
+                raise HTTPException(404, "Decision not found")
+            agent = AGENTS[card["agent"]]
+            settings = engine.config(db, agent.id)
+            counts = Counter(entry["kind"] for entry in card["inputs"])
+        try:
+            note = draft_note(settings, agent.name, dict(counts))
+        except ModelUnavailable as error:
+            raise HTTPException(503, str(error)) from None
+        return {"note": note, "provider": settings.provider, "model": settings.model}
+
+    @app.put("/api/agents/{key}")
+    def configure(key: str, data: AgentConfig):
+        if key not in AGENTS:
+            raise HTTPException(404, "Agent not found")
+        with store.transaction() as db:
+            db.execute("INSERT INTO configs VALUES (?,?) ON CONFLICT(agent) DO UPDATE SET data=excluded.data",
+                       (key, data.model_dump_json()))
+        return data
+
+    @app.get("/api/missions/{key}/events")
+    def audit(key: str, after: int = 0):
+        with store.transaction() as db:
+            mission(db, key)
+            return store.events(db, key, after)
+
+    @app.get("/api/missions/{key}/stream")
+    async def stream(key: str, request: Request):
+        try:
+            cursor = max(0, int(request.headers.get("last-event-id", "0")))
+        except ValueError:
+            raise HTTPException(400, "Invalid event cursor")
+        await asyncio.to_thread(audit, key, cursor)
+
+        async def activity():
+            nonlocal cursor
+            while not await request.is_disconnected():
+                batch = await asyncio.to_thread(audit, key, cursor)
+                for entry in batch:
+                    cursor = entry["seq"]
+                    yield f"id: {cursor}\ndata: {json.dumps(entry)}\n\n"
+                if not batch:
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(1)
+
+        return StreamingResponse(activity(), media_type="text/event-stream")
+
+    @app.get("/api/missions/{key}/report")
+    def report(key: str):
+        with store.transaction() as db:
+            state = mission(db, key)
+            events, after = [], 0
+            while batch := store.events(db, key, after):
+                events.extend(batch)
+                after = batch[-1]["seq"]
+            return dict(executive_summary=f"Offline evidence review. {len(state['findings'])} candidate finding(s).",
+                        scope=policy(), methodology="Categorize artifacts, review provenance, gate impact review and preserve decisions.",
+                        recommendations="Validate candidate findings against independent evidence.",
+                        maturity="Deterministic local review. Verification requires sources outside this application.",
+                        mission=state, audit=events)
+
+    @app.get("/api/missions/{key}/report.pdf")
+    def report_pdf(key: str):
+        with store.transaction() as db:
+            state = mission(db, key)
+        return Response(render_pdf(state), media_type="application/pdf",
+                        headers={"Content-Disposition": 'attachment; filename="sentinel-assessment.pdf"'})
+
+    return app
