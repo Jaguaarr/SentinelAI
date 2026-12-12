@@ -36,7 +36,7 @@ Run the small synthetic ablation with `python -m sentinel.evaluation --provider 
 ```powershell
 python -m unittest discover -s tests -v
 python -m compileall -q sentinel tests run.py
-node --check sentinel/web/app.js
+node --check presentation/web/app.js
 ```
 
 The optional browser smoke test uses Python Playwright and installed Microsoft Edge. Run it from the repository root with `python -m tests.browser_smoke`. It starts a temporary local service on port 8765 and removes the database after the run. Set `SENTINEL_SMOKE_ARTIFACTS` to an existing directory to capture the dashboard.
@@ -46,3 +46,4 @@ The optional browser smoke test uses Python Playwright and installed Microsoft E
 - [Architecture, API and agent fact sheets](docs/implementation.md)
 - [Academic coverage and evaluation methodology](docs/academic-coverage.md)
 - [Current coverage and academic submission structure](docs/completion-matrix.md)
+- [Agent folders and how to modify a skill](docs/agent-skills.md)

@@ -1,0 +1,3 @@
+# Application limits. Scope and proposal policy are defined in security/.
+poll_seconds: 0.8
+evidence_limit: 40

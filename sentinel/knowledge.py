@@ -16,18 +16,6 @@ def relevance(query, content):
     return len(query & words(content))
 
 
-def related_memory(state, task, limit):
-    query = words(state["objective"] + " " + task["description"])
-    evidence = set(task["evidence_ids"])
-    ranked = []
-    for entry in state["memory"]:
-        score = 5 * len(evidence.intersection(entry["evidence_ids"])) + relevance(query, entry["content"])
-        if score:
-            ranked.append((score, entry["timestamp"], entry))
-    ranked.sort(key=lambda row: row[:2], reverse=True)
-    return tuple(row[2] for row in ranked[:limit])
-
-
 def sections(path):
     if path.suffix.lower() == ".pdf":
         for page, item in enumerate(PdfReader(path).pages, 1):
@@ -78,3 +66,9 @@ class Knowledge:
         terms = words(query)
         ranked = sorted(self.chunks, key=lambda row: relevance(terms, row["content"]), reverse=True)
         return [row for row in ranked[:limit] if relevance(terms, row["content"])]
+
+
+def related_memory(state, task, limit):
+    from infrastructure.memory.retrieval import related_memory as retrieve
+
+    return retrieve(state, task, limit)

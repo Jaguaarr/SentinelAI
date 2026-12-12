@@ -1,0 +1,11 @@
+name: Reconnaissance
+description: Summarize supplied asset observations
+provider: deterministic
+model: review-v1
+temperature: 0.2
+max_tokens: 120
+memory_limit: 4
+reference_limit: 3
+skills:
+  - asset-inventory
+  - evidence-collection

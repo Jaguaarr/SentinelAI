@@ -1,0 +1,7 @@
+# Specialist ordering for observations of the same asset.
+specialists:
+  - recon
+  - scan
+  - vulns
+  - impact
+  - extent

@@ -113,7 +113,8 @@ function studio() {
     <div class="forms"><label>Memory records<input name="memory_limit" type="number" min="0" max="10" value="${a.memory_limit}" required></label>
     <label>Reference chunks<input name="reference_limit" type="number" min="0" max="5" value="${a.reference_limit}" required></label></div>
     <small>Assigned skill · ${escape(skills[id])}. Impact and extent reviews use local processing.</small>
-    <button>Save agent configuration</button></form>`) +
+    <button>Save agent configuration</button></form>
+    <div class="actions">${button('Restore file defaults','reset-agent:'+id)}</div>`) +
     panel('Recent decisions',cards.map(decision).join('')||empty('No decisions for this role.')) +
     panel('Mission memory',memory.map(m=>item(escape(m.type+' · '+m.verification),escape(m.content))).join('')||empty('No memory for this role.'));
 }
@@ -217,6 +218,7 @@ document.addEventListener('click', async event=>{
   try {
     if(action==='view'){page=Number(value);fresh=false;search.value='';}
     else if(action==='agent'){selectedAgent=value;}
+    else if(action==='reset-agent'){agents[value]=await api('/agents/'+value+'/reset','POST',{});}
     else if(action==='approvals'){document.querySelector('#approvals')?.scrollIntoView();return;}
     else if(action==='new'){fresh=!fresh;}
     else if(action==='demo'){await create({title:'Legacy Payroll Evidence Assessment',objective:'Review synthetic legacy payroll and file-service evidence.',demo:true});}

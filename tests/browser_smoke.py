@@ -16,7 +16,7 @@ def run():
     url = "http://127.0.0.1:8765"
     with TemporaryDirectory() as temp:
         os.environ["SENTINEL_DB"] = str(Path(temp) / "smoke.db")
-        server = uvicorn.Server(uvicorn.Config("sentinel.api:create_app", factory=True,
+        server = uvicorn.Server(uvicorn.Config("presentation.api.server:create_app", factory=True,
                                                 host="127.0.0.1", port=8765))
         worker = Thread(target=server.run, daemon=True)
         worker.start()

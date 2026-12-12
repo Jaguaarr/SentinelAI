@@ -113,6 +113,7 @@ class MissionTests(unittest.TestCase):
         updated = {**configs["scan"], "name":"Inventory Review"}
         self.assertEqual(self.client.put("/api/agents/scan", json=updated).status_code, 200)
         self.assertEqual(self.client.get("/api/agents").json()["scan"]["name"], "Inventory Review")
+        self.assertEqual(self.client.post("/api/agents/scan/reset", json={}).json()["name"], configs["scan"]["name"])
         self.assertEqual(self.client.get("/").status_code, 200)
         self.assertIn("Content-Security-Policy", self.client.get("/").headers)
         self.assertEqual(self.client.get("/static/app.js").status_code, 200)
