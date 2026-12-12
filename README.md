@@ -18,17 +18,18 @@ Open [Mission Control](http://127.0.0.1:8000). The API schema is available at [O
 
 1. Select **Load demo** to create a draft with synthetic evidence, or create a mission with your own review objective and an optional in-scope IPv4 address. When an address is specified, imports must match it.
 2. Review the plan. In a draft, import JSON records one at a time with the evidence form. The linked example shows the four required fields. Supported categories are `asset`, `service`, `configuration`, `impact`, and `extent`. Use authorized, sanitized records.
-3. Select **Start** and open **Live Monitoring**. Use **Pause**, **Resume**, or **Stop** from Mission Control.
-4. In **Human Validation**, decide on the bound impact review and enter a reason. Demo missions also allow synthetic checks of both excluded addresses.
-5. Inspect the original inputs, policy and human outcomes in **Audit & Replay**. Follow evidence links via the record IDs in **Evidence Graph** and **Memory Explorer**.
-6. In **Findings & Reporting**, download the branded PDF with the Reporting agent's synthesis or download JSON for the complete audit and decision record.
-7. Run the fixed local checks in **Evaluation Lab**. **Agent Studio** shows the offline skill assigned to each role and saves independent settings. Weights affect later decisions. Review instructions are retained as documentation.
+3. Select **Start** in **Mission**. The plan and activity update over SSE. Pause to import another observation and extend the pending plan without erasing prior decisions.
+4. Under **Review approvals**, decide on the bound impact review and enter a reason. Demo missions allow synthetic checks of both excluded addresses.
+5. In **Results**, inspect Decision Replay, attest to a finding with a separately sourced record and rationale, or download the branded PDF and full JSON.
+6. Select a role in **Agents** to change its configuration, inspect its decisions and see its mission memory. **Settings** displays scope, indexed sources and the fixed regression checks.
 
-## Optional local and remote models
+## Groq, local and remote models
 
-The mission engine always calls the role's registered offline skill. For an optional editorial note, select a role's provider, model identifier, temperature and token limit in **Agent Studio**, then click **Draft completeness note** on that role's card in **Audit & Replay**. The request sends the role and evidence category counts. Its output appears as a draft and does not affect findings, reports, approval or execution.
+The mission engine calls each role's registered offline skill. To enable structured model analysis for an eligible role, configure its provider, model, instructions and context limits in **Agents**. Create a new mission with **Enable model analysis** selected. Use a sanitized objective and sanitized evidence. Eligible providers receive the objective, selected observations, relevant memory and excerpts from the shareable knowledge directory. Impact and extent reviews remain local. Model responses are recorded as hypotheses. A timeout, provider error or invalid output is recorded as a failed task.
 
-Use an OpenAI-compatible chat completions endpoint. Set its full URL in the server process environment as `SENTINEL_LOCAL_MODEL_URL` (loopback) or `SENTINEL_REMOTE_MODEL_URL` (HTTPS). Set the matching `SENTINEL_LOCAL_MODEL_KEY` or `SENTINEL_REMOTE_MODEL_KEY` if required. See `.env.example` for names. The server environment controls destinations and credentials. Each agent selects its provider family and model.
+For Groq, set `GROQ_API_KEY` in the server environment. For another OpenAI-compatible Chat Completions endpoint with JSON mode, use `SENTINEL_LOCAL_MODEL_URL` (loopback) or `SENTINEL_REMOTE_MODEL_URL` (HTTPS) with its matching key from `.env.example`. The server environment controls destinations and credentials. Each agent selects its provider family and model. Set `SENTINEL_SHAREABLE_KNOWLEDGE_DIR` to a directory of references approved for transmission to that provider. By default, only the curated `knowledge/` directory is eligible for provider context. Academic files under `docs/` are indexed separately for local replay.
+
+Run the small synthetic ablation with `python -m sentinel.evaluation --provider groq --model YOUR_MODEL_ID`. It makes 12 provider requests and reports failures, accuracy, unsupported claims, evidence completeness, traceability, latency and reported tokens. It requires working provider credentials.
 
 ## Checks
 
@@ -44,3 +45,4 @@ The optional browser smoke test uses Python Playwright and installed Microsoft E
 
 - [Architecture, API and agent fact sheets](docs/implementation.md)
 - [Academic coverage and evaluation methodology](docs/academic-coverage.md)
+- [Current coverage and academic submission structure](docs/completion-matrix.md)

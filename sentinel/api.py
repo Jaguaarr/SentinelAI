@@ -14,9 +14,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import engine
-from .domain import AGENTS, EXCLUDED, LAB, AgentConfig, EvidenceInput, HumanDecision, MissionInput, Operation, plan, scope
+from .analysis import analyze
+from .domain import (
+    AGENTS, EXCLUDED, LAB, AgentConfig, EvidenceInput, FindingValidation, HumanDecision,
+    MissionInput, Operation, plan, scope,
+)
 from .review import benchmark
 from .models import ModelUnavailable, draft_note
+from .knowledge import Knowledge
 from .report_pdf import render_pdf
 from .skills import SKILLS
 from .store import Store
@@ -32,19 +37,41 @@ TRANSITIONS = {
 
 def create_app(path=None, *, run_worker=True):
     store = Store(Path(path or os.environ.get("SENTINEL_DB", "data/sentinel.db")))
+    index = Knowledge.load(Path(os.environ.get("SENTINEL_KNOWLEDGE_DIR", "docs")))
+    shareable_index = Knowledge.load(Path(os.environ.get("SENTINEL_SHAREABLE_KNOWLEDGE_DIR", "knowledge")))
 
     def step():
         with store.transaction() as db:
-            rows = db.execute("SELECT state FROM missions WHERE json_extract(state,'$.status')='running'").fetchall()
-            for (raw,) in rows:
-                state = json.loads(raw)
+            keys = db.execute("SELECT id FROM missions WHERE json_extract(state,'$.status')='running'").fetchall()
+        for (key,) in keys:
+            with store.transaction() as db:
+                original = store.load(db, key)
+                if original["status"] != "running":
+                    continue
+                serial = db.execute("SELECT max(seq) FROM events WHERE mission=?", (key,)).fetchone()[0]
+                task = engine.ready_task(original)
+                settings = engine.config(db, task["agent"]) if task else None
+            prepared = None
+            if task:
+                context = engine.review_context(original, task, settings, index)
+                request = result = None
+                if (original.get("model_analysis") and settings.provider != "deterministic"
+                        and task["agent"] not in {"impact", "extent"}):
+                    request = engine.model_context(original, task, context, shareable_index, settings)
+                    result = analyze(settings, request)
+                prepared = task["id"], settings, context, request, result
+            with store.transaction() as db:
+                current = db.execute("SELECT max(seq) FROM events WHERE mission=?", (key,)).fetchone()[0]
+                if current != serial:
+                    continue
+                state = store.load(db, key)
                 db.execute("SAVEPOINT mission_step")
                 try:
-                    engine.tick(db, state)
+                    engine.tick(db, state, prepared)
                 except Exception:
                     logging.getLogger(__name__).error("Mission step failed for %s", state["id"])
                     db.execute("ROLLBACK TO mission_step")
-                    state = json.loads(raw)
+                    state = original
                     state["status"] = "failed"
                     engine.event(db, state, "mission_failed", "Review stopped after an internal error")
                 db.execute("RELEASE mission_step")
@@ -107,7 +134,7 @@ def create_app(path=None, *, run_worker=True):
         return state
 
     @app.get("/", include_in_schema=False)
-    def index():
+    def home():
         return FileResponse(WEB / "index.html")
 
     @app.get("/api/policy")
@@ -118,6 +145,12 @@ def create_app(path=None, *, run_worker=True):
     @app.get("/api/evaluation")
     def evaluation():
         return benchmark()
+
+    @app.get("/api/knowledge")
+    def knowledge():
+        return dict(local_sources=sorted({r["source"] for r in index.chunks}), local_errors=index.errors,
+                    shareable_sources=sorted({r["source"] for r in shareable_index.chunks}),
+                    shareable_errors=shareable_index.errors)
 
     @app.get("/api/missions")
     def list_missions():
@@ -143,8 +176,8 @@ def create_app(path=None, *, run_worker=True):
     def ingest(key: str, data: EvidenceInput):
         with store.transaction() as db:
             state = mission(db, key)
-            if state["status"] != "draft" or len(state["evidence"]) >= 40:
-                raise HTTPException(409, "Evidence is editable in draft only, up to 40 records")
+            if state["status"] not in {"draft", "paused"} or len(state["evidence"]) >= 40:
+                raise HTTPException(409, "Evidence is editable in draft or while paused, up to 40 records")
             denial = scope(data.asset)
             if not denial and state.get("target") and str(data.asset) != state["target"]:
                 denial = "Evidence asset differs from the mission target"
@@ -155,7 +188,11 @@ def create_app(path=None, *, run_worker=True):
                 if any(e["digest"] == entry["digest"] for e in state["evidence"]):
                     raise HTTPException(409, "Identical evidence is already in this mission")
                 state["evidence"].append(entry)
-                state["tasks"] = plan(state["evidence"])
+                if state["status"] == "draft":
+                    state["tasks"] = plan(state["evidence"])
+                else:
+                    engine.extend_plan(state, entry)
+                    engine.event(db, state, "plan_extended", "Paused plan revised for new evidence", evidence=[entry["id"]])
                 engine.event(db, state, "evidence_imported", "Evidence recorded as unverified", evidence=[entry["id"]])
                 store.save(db, state)
                 return entry
@@ -215,6 +252,33 @@ def create_app(path=None, *, run_worker=True):
     def agents():
         with store.transaction() as db:
             return {key: engine.config(db, key).model_dump(mode="json") for key in AGENTS}
+
+    @app.post("/api/missions/{key}/findings/{finding_id}/validate")
+    def validate_finding(key: str, finding_id: str, data: FindingValidation):
+        with store.transaction() as db:
+            state = mission(db, key)
+            finding = next((f for f in state["findings"] if f["id"] == finding_id), None)
+            if not finding:
+                raise HTTPException(404, "Finding not found")
+            if state["demo"] or finding["verification"] != "unverified" or state["status"] == "stopped":
+                raise HTTPException(409, "This finding cannot be marked as operator validated")
+            record = next((e for e in state["evidence"] if e["id"] == data.evidence_id), None)
+            original = [e for e in state["evidence"] if e["id"] in finding["evidence_ids"]]
+            if (not record or record["asset"] != finding["asset"] or record["provenance"] != "imported"
+                    or record["id"] in finding["evidence_ids"] or record["kind"] not in {"configuration", "impact"}
+                    or record["source"].casefold() in {e["source"].casefold() for e in original}):
+                raise HTTPException(422, "Select a separately sourced configuration or impact record for this asset")
+            if record["kind"] == "impact" and not any(
+                a["status"] == "approved" and a["envelope"]["operation"]["evidence_id"] == record["id"]
+                for a in state["approvals"]
+            ):
+                raise HTTPException(409, "Approve the offline impact review before validating with that record")
+            finding.update(verification="operator-validated", validation_reason=data.reason,
+                           validated_at=engine.now().isoformat(), validation_evidence=record["id"])
+            engine.event(db, state, "finding_validated", data.reason, evidence=[*finding["evidence_ids"], record["id"]],
+                         finding=finding_id)
+            store.save(db, state)
+            return finding
 
     @app.get("/api/skills")
     def skills():

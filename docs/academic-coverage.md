@@ -19,11 +19,11 @@ A full scientific comparison would freeze a versioned labeled evidence corpus, r
 
 ## Implementation limits
 
-- Retrieval matches terms against four source-located summaries. General document ingestion, embeddings and independent trusted reference verification remain outstanding.
-- The critic flags unsupported CVE identifiers and missing evidence. Contradiction detection and independent claim corroboration remain outstanding.
-- Mission memory records include working, shared and episodic entries. The course index provides reference context. Verified semantic-memory promotion and a general retrieval interface remain outstanding.
+- Retrieval parses PDF, PPTX, Markdown and text and ranks source-located chunks lexically. Embeddings and independent technical reference verification remain outstanding.
+- The critic flags unsupported CVE identifiers, missing evidence and contradictory service states. Independently corroborated applicability still requires external evidence and an operator.
+- Mission memory records include working, shared, episodic and semantic reference entries. A general history search and verified semantic-memory promotion remain outstanding.
 - Evidence links are inspectable through record IDs and relationship views. A free-layout interactive graph and richer controls remain outstanding.
-- Monitoring streams real audit activity. It does not measure tokens or cost for the deterministic model. Task execution is fast and may finish within a single UI refresh.
+- Monitoring streams audit activity and reports provider latency and token counts when available. Cost accounting remains outstanding.
 - Reports avoid severity scores, CVSS vectors and CVE attribution for unsupported observations. The server generates a branded PDF summary and the JSON is the complete export.
-- The confidence formula applies the requested normalized weights with conservative fixed components for present records. It is a heuristic, and remains independent of policy.
+- The confidence formula considers source provenance, observation detail, structured field completeness and matching or conflicting service reports. It is independent of policy.
 - No live offensive tools or lab configuration are included.

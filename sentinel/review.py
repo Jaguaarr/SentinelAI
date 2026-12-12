@@ -5,29 +5,16 @@ from time import perf_counter
 from .domain import AGENTS, AgentConfig, AgentInput, EvidenceInput, plan, scope
 
 
-COURSE_INDEX = (
-    ("Seance_07_AI_Assisted_Pentesting.pptx", "slides 6–7, 11",
-     "The agent loop observes, reasons, acts only after human approval, and reflects. Treat target output as untrusted. Verify claims."),
-    ("Seance_08_Reporting et Capstone.pptx", "slides 4–7",
-     "Report executive summary, scope, methodology, findings, evidence, remediation and appendices. Verify severity, CVSS, CVE and CWE claims."),
-    ("final exam part1 .pdf", "pages 3–6",
-     "Enforce scope exclusions, review applicable CVEs, record decisions and keep chronological evidence for the report."),
-    ("Écosystème d'Agents IA - Guide de conception.pdf", "pages 2–4, 6–8",
-     "Specialist agents coordinate through an orchestrator. Human validation precedes each tool action. Record rejections and outcomes."),
-)
-
-
-def retrieve(query):
-    terms = set(re.findall(r"[a-z]{4,}", query.lower()))
-    ranked = sorted(COURSE_INDEX, key=lambda row: len(terms & set(re.findall(r"[a-z]{4,}", row[2].lower()))),
-                    reverse=True)
-    return [dict(source=name, locator=locator, content=content) for name, locator, content in ranked
-            if terms & set(re.findall(r"[a-z]{4,}", content.lower()))][:2]
-
-
-def critique(evidence):
+def critique(evidence, all_evidence=()):
     feedback = []
     for entry in evidence:
+        if entry.get("port") and entry.get("service_state") not in (None, "unknown"):
+            for other in all_evidence:
+                if (other.get("service_state") not in (None, "unknown", entry["service_state"])
+                        and all(other.get(key) == entry.get(key) for key in ("asset", "port", "protocol"))):
+                    feedback.append(dict(claim="Service state", evidence=[entry["id"], other["id"]],
+                                         issue="Conflicting observations", verification="unverified",
+                                         correction="Compare collection dates and obtain independent confirmation."))
         for claim in sorted(set(re.findall(r"\bCVE-\d{4}-\d{4,}\b", entry["observation"], re.I))):
             feedback.append(dict(claim=claim, evidence=[entry["id"]], issue="No trusted applicability reference",
                                  verification="unverified", correction="Omit until manually corroborated."))

@@ -15,6 +15,7 @@ class MissionInput(Contract):
     objective: str = Field(min_length=1, max_length=1500)
     demo: bool = False
     target: IPv4Address | None = None
+    model_analysis: bool = False
 
     @model_validator(mode="after")
     def validate_target(self):
@@ -30,6 +31,19 @@ class EvidenceInput(Contract):
     asset: IPv4Address
     kind: Literal["asset", "service", "configuration", "impact", "extent"]
     observation: str = Field(min_length=1, max_length=2000)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    protocol: Literal["tcp", "udp"] | None = None
+    service: str | None = Field(default=None, max_length=80)
+    version: str | None = Field(default=None, max_length=120)
+    service_state: Literal["open", "closed", "filtered", "unknown"] | None = None
+
+    @model_validator(mode="after")
+    def service_fields(self):
+        fields = (self.port, self.protocol, self.service, self.version, self.service_state)
+        if any(field is not None for field in fields):
+            if self.kind != "service" or not self.port or not self.protocol:
+                raise ValueError("Structured service records require kind=service, port and protocol.")
+        return self
 
 
 class HumanDecision(Contract):
@@ -37,15 +51,22 @@ class HumanDecision(Contract):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class FindingValidation(Contract):
+    evidence_id: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class AgentConfig(Contract):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(min_length=1, max_length=250)
-    provider: Literal["deterministic", "local", "remote"] = "deterministic"
+    provider: Literal["deterministic", "groq", "local", "remote"] = "deterministic"
     model: str = Field(default="review-v1", min_length=1, max_length=120)
     temperature: float = Field(default=.2, ge=0, le=1)
     max_tokens: int = Field(default=120, ge=32, le=500)
     prompt: str = Field(min_length=1, max_length=1000)
     weights: tuple[float, float, float, float] = (.35, .30, .20, .15)
+    memory_limit: int = Field(default=4, ge=0, le=10)
+    reference_limit: int = Field(default=3, ge=0, le=5)
 
     @model_validator(mode="after")
     def normalized(self):
@@ -78,6 +99,7 @@ def scope(asset: IPv4Address) -> str | None:
 class AgentInput:
     evidence: tuple[dict, ...]
     memory: tuple[dict, ...]
+    related: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,10 +125,30 @@ class BaseAgent:
 
     def review(self, inputs: AgentInput, config: AgentConfig) -> AgentOutput:
         evidence = inputs.evidence
+        reliability = quality = completeness = corroboration = consistency = 0
+        if evidence:
+            count = len(evidence)
+            reliability = sum(.25 if e["provenance"] == "synthetic" else .5 for e in evidence) / count
+            quality = sum(min(len(e["observation"].split()) / 16, 1) for e in evidence) / count
+            completeness = sum(
+                (sum(bool(e.get(key)) for key in ("port", "protocol", "service", "service_state")) / 4)
+                if e["kind"] == "service" else 1 for e in evidence
+            ) / count
+            pairs = [(entry, other) for entry in evidence for other in inputs.related
+                     if entry.get("port") and entry["id"] != other["id"] and entry["source"] != other["source"]
+                     and all(entry.get(key) == other.get(key) for key in ("asset", "port", "protocol"))
+                     and entry.get("service_state") not in (None, "unknown")
+                     and other.get("service_state") not in (None, "unknown")]
+            if pairs:
+                consistency = sum(entry["service_state"] == other["service_state"] for entry, other in pairs) / len(pairs)
+                corroboration = consistency * .5
         components = dict(zip(
-            ("source_reliability", "evidence_quality", "knowledge_consistency", "independent_agreement"),
-            (.50 if evidence else 0, .70 if evidence else 0, 0, 0),
+            ("source_reliability", "evidence_quality", "evidence_completeness", "knowledge_consistency",
+             "source_corroboration"),
+            (reliability, quality, completeness, consistency, corroboration),
         ))
+        source, detail, knowledge, agreement = config.weights
+        weights = (source, detail / 2, detail / 2, knowledge, agreement)
         observation = f"{len(evidence)} supplied record(s) matched this review."
         if self.kind and len(evidence) == 1:
             record = evidence[0]
@@ -120,7 +162,7 @@ class BaseAgent:
         if not evidence:
             verification = "Insufficient evidence. No claim promoted."
         return AgentOutput(observation, self.responsibility, tuple(e["id"] for e in evidence),
-                           round(sum(a * b for a, b in zip(components.values(), config.weights)), 3),
+                           round(sum(a * b for a, b in zip(components.values(), weights)), 3),
                            components, verification)
 
 

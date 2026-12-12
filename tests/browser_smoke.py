@@ -37,6 +37,10 @@ def run():
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url)
+                expect(page.get_by_role("navigation").get_by_role("button")).to_have_count(4)
+                page.get_by_role("navigation").get_by_role("button", name="Agents", exact=True).click()
+                expect(page.locator('form[data-form="agent"]')).to_have_count(1)
+                page.get_by_role("navigation").get_by_role("button", name="Mission", exact=True).click()
                 page.get_by_role("button", name="Load demo").click()
                 expect(page.get_by_role("heading", name="Legacy Payroll Evidence Assessment")).to_be_visible()
                 page.get_by_label("Evidence JSON file").set_input_files({
@@ -44,10 +48,10 @@ def run():
                     "buffer": json.dumps({"source": "Browser smoke fixture", "asset": "192.168.56.20",
                                           "kind": "service", "observation": "Fictional file service inventory"}).encode(),
                 })
-                page.get_by_role("button", name="Import into draft").click()
+                page.get_by_role("button", name="Import evidence record").click()
                 expect(page.get_by_text("T-009 · Reporting", exact=False)).to_be_visible()
                 page.get_by_role("button", name="Start", exact=True).click()
-                page.get_by_role("button", name="Human Validation").click()
+                page.get_by_role("button", name="Review approvals").click()
                 page.get_by_role("button", name="Check 192.168.56.150").click()
                 expect(page.get_by_text("policy-blocked", exact=True)).to_be_visible()
                 reason = page.get_by_role("textbox", name="Decision reason")
@@ -55,17 +59,17 @@ def run():
                 reason.fill("Synthetic evidence provenance reviewed")
                 page.get_by_role("button", name="Approve offline review").click()
                 expect(page.get_by_text("approved", exact=True)).to_be_visible()
-                page.get_by_role("button", name="Mission Control").click()
+                page.get_by_role("navigation").get_by_role("button", name="Mission", exact=True).click()
                 expect(page.locator(".hero").get_by_text("completed", exact=True)).to_be_visible(timeout=15000)
                 artifact_dir = os.environ.get("SENTINEL_SMOKE_ARTIFACTS")
                 if artifact_dir:
                     page.screenshot(path=str(Path(artifact_dir) / "sentinel-dashboard.png"), full_page=True)
-                page.get_by_role("button", name="Audit & Replay").click()
+                page.get_by_role("navigation").get_by_role("button", name="Results", exact=True).click()
                 page.get_by_text("Impact Assessment ·", exact=False).first.click()
-                expect(page.get_by_text("Synthetic evidence provenance reviewed", exact=False)).to_be_visible()
-                page.get_by_role("button", name="Draft completeness note").first.click()
+                expect(page.locator("dd").get_by_text("Synthetic evidence provenance reviewed", exact=False)).to_be_visible()
+                page.get_by_role("button", name="Draft completeness note").filter(visible=True).first.click()
                 expect(page.get_by_text("deterministic / review-v1", exact=False)).to_be_visible()
-                page.get_by_role("button", name="Findings & Reporting").click()
+                page.get_by_role("heading", name="Findings & Recommendations").scroll_into_view_if_needed()
                 with page.expect_download() as download:
                     page.get_by_role("button", name="Download report JSON").click()
                 assert download.value.suggested_filename == "sentinel-report.json"
@@ -74,11 +78,11 @@ def run():
                 assert pdf.value.path().read_bytes().startswith(b"%PDF")
                 if artifact_dir:
                     pdf.value.save_as(Path(artifact_dir) / "sentinel-assessment.pdf")
-                page.get_by_role("button", name="Evaluation Lab").click()
+                page.get_by_role("navigation").get_by_role("button", name="Settings", exact=True).click()
                 page.get_by_role("button", name="Run benchmark").click()
                 expect(page.get_by_text("5 / 5 cases passed", exact=False)).to_be_visible()
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.get_by_role("button", name="Mission Control").click()
+                page.get_by_role("navigation").get_by_role("button", name="Mission", exact=True).click()
                 assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
                 assert not errors, errors
                 browser.close()

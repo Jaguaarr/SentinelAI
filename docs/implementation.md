@@ -53,7 +53,7 @@ Task transitions and their events commit in one transaction. An unsuccessful wor
 
 ## Seven agent fact sheets
 
-All mission tasks use the local deterministic `review-v1` engine, the shared `BaseAgent` contract, typed record selection, the configurable confidence heuristic and read-only mission artifacts. Each role invokes a registered offline skill and records its result in decision replay. Stored prompts are documentation. Optional model drafting passes only the fixed agent role and record category counts to the configured provider.
+All mission tasks use deterministic policy and typed, read-only evidence skills. When model analysis is enabled for a mission and configured for an eligible role, the provider receives the role's instructions, bounded observations and relevant context. Pydantic parses the response and the independent verifier checks cited IDs. Model execution occurs outside the SQLite write transaction. An intervening mission event invalidates the result. The orchestrator can prioritize ready analytical work while dependencies and governance remain enforced outside the model.
 
 | Role | Responsibility and supplied data | Tools, context and handoff |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ The UI escapes evidence text and the web service uses same-origin mutation check
 
 ## Verification record
 
-- Seven backend integration tests passed, covering persistence, confidence, approval binding, rejection, pause and stop, synthetic scope denials, provenance, target matching, configuration, optional model routing with a mocked provider, and PDF response.
-- Edge passed the loopback smoke test for evidence upload, live progress, policy denial, approval, replay, a deterministic draft note, JSON and PDF downloads, and mobile viewport overflow. The generated demonstration PDF was rendered and visually inspected.
+- Fourteen tests passed from a clean Python environment. Provider transport uses mocks. Tests cover the Groq request contract, rejection of invented citations, interruption during a request, plan extension, service discrepancies, operator corroboration, retrieval and the ablation scorer.
+- Edge passed the loopback smoke test for the four-section interface, evidence upload, live progress, policy denial, approval, structured replay, a deterministic draft note, JSON and PDF downloads, and mobile viewport overflow.
 - Python compilation and the browser JavaScript syntax check passed. The frontend serves browser-native assets and has no bundling step.
 - The fixed benchmark passed five embedded checks. Starlette emitted a dependency deprecation warning for its HTTPX test client.

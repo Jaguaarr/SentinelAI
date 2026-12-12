@@ -6,7 +6,8 @@ import json
 from uuid import uuid4
 
 from .domain import AGENTS, AgentConfig, AgentInput, DEMO, EvidenceInput, Operation, plan, scope
-from .review import critique, retrieve
+from .review import critique
+from .knowledge import related_memory
 from .skills import run_skill
 
 
@@ -25,7 +26,7 @@ def event(db, state, kind, description, **details):
 
 
 def evidence_record(data, provenance):
-    content = data.model_dump(mode="json")
+    content = data.model_dump(mode="json", exclude_none=True)
     return dict(**content, id=uid(), timestamp=now().isoformat(), provenance=provenance,
                 verification="unverified", digest=binding(content))
 
@@ -83,31 +84,80 @@ def resolve(db, state, approval, status, reason):
           approval=approval["id"], human_decision=status, reason=reason)
 
 
-def tick(db, state):
-    if state["status"] != "running":
-        return
+TERMINAL = {"completed", "rejected", "blocked", "failed"}
+
+
+def ready_task(state):
+    statuses = {t["id"]: t["status"] for t in state["tasks"]}
+    return next((t for t in state["tasks"] if t["status"] == "pending"
+                 and all(statuses[d] in TERMINAL for d in t["dependencies"])), None)
+
+
+def review_context(state, task, settings, index):
+    inputs = tuple(e for e in state["evidence"] if e["id"] in task["evidence_ids"])
+    memory = related_memory(state, task, settings.memory_limit)
+    query = state["objective"] + " " + task["description"] + " " + " ".join(e["observation"] for e in inputs)
+    references = index.search(query, settings.reference_limit)
+    return inputs, memory, references
+
+
+def extend_plan(state, entry):
+    tasks = state["tasks"]
+    root = next(task for task in tasks if task["agent"] == "orchestrator")
+    report = next((task for task in reversed(tasks) if task["agent"] == "report"), None)
+    specialist = plan([entry])[1]
+    specialist["id"] = f"T-{len(tasks)+1:03}"
+    prior = [task["id"] for task in tasks if task["agent"] not in {"orchestrator", "report"}
+             and any(e["asset"] == entry["asset"] and e["id"] in task["evidence_ids"] for e in state["evidence"])]
+    specialist["dependencies"] = [root["id"], *prior[-1:]]
+    tasks.append(specialist)
+    if report["status"] == "pending":
+        report["dependencies"].append(specialist["id"])
+        report["evidence_ids"].append(entry["id"])
+    else:
+        replacement = plan(state["evidence"])[-1]
+        replacement["id"] = f"T-{len(tasks)+1:03}"
+        replacement["dependencies"] = [report["id"], specialist["id"]]
+        tasks.append(replacement)
+
+
+def model_context(state, task, context, provider_index, settings):
+    inputs, memory, _ = context
+    safe_inputs = [dict(id=e["id"], category=e["kind"], provenance=e["provenance"],
+                        observation=e["observation"][:1000])
+                   for e in inputs if e["kind"] in {"asset", "service", "configuration"}][:30]
+    visible = {e["id"] for e in safe_inputs}
+    memory_context = [dict(id=e["id"], content=e["content"][:500], verification=e["verification"])
+                      for e in memory if e["evidence_ids"] and set(e["evidence_ids"]) <= visible]
+    references = provider_index.search(state["objective"] + " " + task["description"], settings.reference_limit)
+    return dict(objective=state["objective"], role=AGENTS[task["agent"]].name, phase=task["description"],
+                evidence=safe_inputs, memory=memory_context,
+                references=[dict(r, id=f"K-{i}") for i, r in enumerate(references, 1)],
+                allowed_task_ids=[t["id"] for t in state["tasks"] if t["status"] == "pending"
+                                  and t["agent"] in {"recon", "scan", "vulns"}]
+                if task["agent"] == "orchestrator" else [])
+
+
+def tick(db, state, prepared):
     for approval in state["approvals"]:
         if approval["status"] == "pending" and now() >= datetime.fromisoformat(approval["expires_at"]):
             resolve(db, state, approval, "expired", "Approval window elapsed")
-    statuses = {t["id"]: t["status"] for t in state["tasks"]}
-    terminal = {"completed", "rejected", "blocked", "failed"}
-    task = next((t for t in state["tasks"] if t["status"] == "pending"
-                 and all(statuses[d] in terminal for d in t["dependencies"])), None)
+    task = ready_task(state)
     if not task:
-        if all(status in terminal for status in statuses.values()):
+        if all(item["status"] in TERMINAL for item in state["tasks"]):
             state["status"] = "completed"
             event(db, state, "mission_completed", "Evidence review completed")
+        return
+    if not prepared or prepared[0] != task["id"]:
         return
     started = now()
     task.update(status="running", started_at=started.isoformat())
     agent = AGENTS[task["agent"]]
-    inputs = tuple(e for e in state["evidence"] if e["id"] in task["evidence_ids"])
-    memory = tuple(state["memory"][-3:])
-    settings = config(db, agent.id)
+    _, settings, context, consulted, analysis = prepared
+    inputs, memory, references = context
     event(db, state, "task_started", task["description"], task=task["id"], agent=agent.id)
-    output = asdict(agent.review(AgentInput(inputs, memory), settings))
-    references = retrieve(state["objective"] + " " + agent.responsibility)
-    feedback = critique(inputs)
+    output = asdict(agent.review(AgentInput(inputs, memory, tuple(state["evidence"])), settings))
+    feedback = critique(inputs, state["evidence"])
     card = dict(**output, id=uid(), task=task["id"], agent=agent.id, timestamp=started.isoformat(),
                 inputs=inputs, retrieved_memory=memory, memory_updates=[], policy="Local read-only analysis",
                 human_decision=None, human_reason=None, outcome="Completed local review",
@@ -116,8 +166,34 @@ def tick(db, state):
                 alternatives="A supplied observation may represent incomplete or inaccurate context.",
                 objective=state["objective"], configuration=settings.model_dump(mode="json"),
                 course_references=references, critic_feedback=feedback, skill_call=run_skill(agent.id, inputs),
-                execution_provider="deterministic")
+                execution_provider=settings.provider if analysis else "deterministic",
+                model_context=consulted, model_analysis=analysis)
     state["decisions"].append(card)
+    if analysis:
+        if analysis["status"] == "failed":
+            card.update(outcome="Model analysis failed", limitations=analysis["error"])
+            task.update(status="failed", duration_ms=analysis["latency_ms"])
+            event(db, state, "model_failed", analysis["error"], task=task["id"], agent=agent.id,
+                  provider=settings.provider, latency_ms=analysis["latency_ms"])
+            return
+        hypothesis = analysis["result"]
+        card.update(explanation=hypothesis["explanation"], justification=hypothesis["justification"],
+                    limitations=hypothesis["limitations"], outcome="Model hypothesis recorded")
+        event(db, state, "model_completed", "Structured model hypothesis recorded", task=task["id"],
+              agent=agent.id, provider=settings.provider, latency_ms=analysis["latency_ms"],
+              tokens=analysis["tokens"])
+        if hypothesis["evidence_ids"]:
+            model_memory = dict(id=uid(), mission=state["id"], agent=agent.id, timestamp=started.isoformat(),
+                                content=hypothesis["conclusion"], evidence_ids=hypothesis["evidence_ids"],
+                                type="shared", provenance=card["id"], verification="model hypothesis",
+                                confidence=output["confidence"])
+            state["memory"].append(model_memory)
+            card["memory_updates"].append(model_memory)
+        priorities = {task_id: order for order, task_id in enumerate(hypothesis["task_priorities"])}
+        if agent.id == "orchestrator" and priorities:
+            state["tasks"].sort(key=lambda item: priorities.get(item["id"], len(priorities)))
+            event(db, state, "plan_prioritized", "Orchestrator prioritized existing analytical tasks",
+                  task=task["id"], agent=agent.id, tasks=list(priorities))
     if agent.id == "impact":
         record = propose(db, state, Operation(asset=inputs[0]["asset"], evidence_id=inputs[0]["id"]),
                          agent.id, task["id"], card["id"])
@@ -133,6 +209,17 @@ def tick(db, state):
                          provenance=card["id"], verification="unverified", confidence=output["confidence"])
     state["memory"].append(memory_record)
     card["memory_updates"].append(memory_record)
+    known = {m["provenance"] for m in state["memory"] if m["type"] == "semantic"}
+    for reference in references:
+        locator = f"{reference['source']} · {reference['locator']}"
+        if locator in known or len(known) >= 30:
+            continue
+        knowledge_record = dict(id=uid(), mission=state["id"], agent=agent.id, timestamp=started.isoformat(),
+                                content=reference["content"], evidence_ids=[], type="semantic",
+                                provenance=locator, verification="reference excerpt", confidence=0)
+        state["memory"].append(knowledge_record)
+        card["memory_updates"].append(knowledge_record)
+        known.add(locator)
     if agent.id == "vulns":
         for record in inputs:
             state["findings"].append(dict(id=uid(), title="Configuration observation", asset=record["asset"],

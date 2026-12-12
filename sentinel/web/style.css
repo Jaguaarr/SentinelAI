@@ -28,3 +28,13 @@ nav button[aria-current="page"]{background:#f5dcd0;color:#862d18;border-radius:2
 .metric{background:#f8f5f3}.metric .icon{color:#a43d24}.node{border-color:#c65334;background:#fcf1eb}
 .timeline li{border-color:#ddc2b8}.timeline li:before{background:#b84c32}
 .college-logo{display:block;width:100%;margin:0 0 9px}.model-note{padding-top:6px;white-space:pre-wrap}
+:root{--ink:#202124;--muted:#545860;--line:#dfe1e5;--teal:#444950;--paper:#fff}
+aside{background:#f8f9fa}.brand .shield{background:#343840}
+nav button[aria-current="page"]{background:#e7e9ed;color:#252930}
+.hero{background:linear-gradient(120deg,#262830,#3b3f47);margin-bottom:0}
+.hero:before,.hero:after{display:none}.hero progress{accent-color:#cbd1da}
+.primary{background:#363b43;border-color:#363b43}.primary:hover{background:#272b32}
+.metric{background:#fbfcfd}.metric .icon{color:#464c55}.node{border-color:#8c929c;background:#f6f7f9}
+.timeline li{border-color:#dce0e6}.timeline li:before{background:#626974}
+form label.check{display:flex;align-items:center;gap:8px}form .check input{width:auto}
+dt{font-weight:650;margin-top:8px}dd{margin:1px 0;overflow-wrap:anywhere}dl{font-size:.9rem}

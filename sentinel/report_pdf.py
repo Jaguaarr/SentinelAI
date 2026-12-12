@@ -52,6 +52,16 @@ def render_pdf(state):
     pdf.text(state["title"], 24, bold=True)
     pdf.text(f"{'Synthetic demonstration' if state['demo'] else 'Imported evidence'}  |  {state['status'].title()}")
     pdf.section("Executive summary", synthesis["observation"] if synthesis else "Reporting review pending.")
+    if synthesis and (analysis := synthesis.get("model_analysis")):
+        if conclusion := analysis.get("result"):
+            pdf.section("Reporting model hypothesis", conclusion["conclusion"] + "\n" + conclusion["limitations"])
+        else:
+            pdf.section("Reporting model status", analysis["error"])
+    services = [entry for entry in state["evidence"] if entry["kind"] == "service" and entry.get("port")]
+    if services:
+        pdf.section("Reported services", "\n".join(
+            f"{entry['asset']}:{entry['port']}/{entry['protocol']} | {entry.get('service_state') or 'unknown'} "
+            f"| {entry.get('service') or 'unspecified'} | {entry['source']}" for entry in services))
     pdf.section("Scope and objective", f"Target: {state.get('target') or 'Assets listed in scope-approved records'}\n"
                 f"{state['objective']}\nMethod: read-only analysis of supplied records.")
     pdf.section("Candidate findings", f"{len(state['findings'])} candidate observation(s). Independent validation remains required.")

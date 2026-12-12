@@ -20,6 +20,13 @@ def claims(records):
     return {**summarize(records), "verification_issues": critique(records)}
 
 
+def services(records):
+    return {**summarize(records), "services": [
+        {key: record.get(key) for key in ("id", "asset", "port", "protocol", "service", "version", "service_state")}
+        for record in records
+    ]}
+
+
 def extent(records):
     return {**summarize(records), "verification_required": True}
 
@@ -32,7 +39,7 @@ def report(records):
 SKILLS = {
     "orchestrator": ("scope-and-inventory", inventory),
     "recon": ("asset-inventory", summarize),
-    "scan": ("service-inventory", summarize),
+    "scan": ("service-inventory", services),
     "vulns": ("claim-triage", claims),
     "impact": ("impact-review-plan", inventory),
     "extent": ("extent-review", extent),
